@@ -13,18 +13,16 @@ class App(ctk.CTk):
     def __init__(self, data_dir=None):
         self.data_manager = DataManager(data_dir)
         try:
+            ctk.set_appearance_mode(self.data_manager.settings["theme"])
             super().__init__()
         except BaseException:
             self.data_manager.close()
             raise
-        self.withdraw()
         try:
-            ctk.set_appearance_mode(self.data_manager.settings["theme"])
             self.setup_ui()
         except BaseException:
             self.destroy()
             raise
-        self.deiconify()
 
     def setup_ui(self):
         self.title("학생 플래너")
