@@ -1,6 +1,9 @@
-import customtkinter as ctk
-import json
 from tkinter import filedialog, messagebox
+
+import customtkinter as ctk
+
+from planner_data import DataError
+
 
 class SettingsView(ctk.CTkFrame):
     def __init__(self, parent, controller, data_manager):
@@ -8,259 +11,156 @@ class SettingsView(ctk.CTkFrame):
         self.controller = controller
         self.data_manager = data_manager
 
-        # 타이틀 영역
-        self.title_label = ctk.CTkLabel(
-            self, 
-            text="⚙️ 설정", 
-            font=ctk.CTkFont(family="Inter", size=24, weight="bold")
+        ctk.CTkLabel(self, text="설정", font=ctk.CTkFont(size=24, weight="bold")).pack(
+            anchor="w", padx=24, pady=(18, 8)
         )
-        self.title_label.pack(anchor="w", padx=30, pady=(30, 10))
+        card = ctk.CTkScrollableFrame(self)
+        card.pack(fill="both", expand=True, padx=24, pady=(0, 16))
 
-        # 메인 영역
-        self.card = ctk.CTkFrame(self)
-        self.card.pack(fill="both", expand=True, padx=30, pady=20)
-
-        # 1. 화면 테마 설정
-        self.theme_label = ctk.CTkLabel(
-            self.card, 
-            text="화면 테마 설정", 
-            font=ctk.CTkFont(size=16, weight="bold")
+        self.status = ctk.CTkLabel(
+            card, text="", wraplength=520, justify="left", anchor="w",
+            text_color=("#a61e25", "#ff8787"),
         )
-        self.theme_label.pack(anchor="w", padx=30, pady=(30, 5))
-
+        self.theme_heading = self.add_heading(card, "화면 테마")
         self.theme_option = ctk.CTkOptionMenu(
-            self.card,
-            values=["System", "Light", "Dark"],
-            command=self.change_theme
+            card, values=["System", "Light", "Dark"], command=self.change_theme
         )
-        self.theme_option.pack(anchor="w", padx=30, pady=(0, 20))
-        
-        # 현재 저장된 테마 값 반영
-        current_theme = self.data_manager.settings.get("theme", "system")
-        self.theme_option.set(current_theme.capitalize())
+        self.theme_option.pack(anchor="w", padx=16, pady=(0, 16))
 
-        # 구분선
-        self.separator = ctk.CTkFrame(self.card, height=2, fg_color=("gray85", "gray25"))
-        self.separator.pack(fill="x", padx=30, pady=15)
+        self.add_heading(card, "백업 및 복구")
+        ctk.CTkLabel(
+            card, text="일정과 설정을 JSON 파일로 내보내거나 복구합니다.",
+        ).pack(anchor="w", padx=16, pady=(0, 8))
+        backup_actions = self.action_row(card)
+        self.backup_btn = self.add_button(backup_actions, "JSON 내보내기", self.backup_data)
+        self.restore_btn = self.add_button(backup_actions, "JSON에서 복구", self.restore_data)
 
-        # 2. 데이터 관리
-        self.db_label = ctk.CTkLabel(
-            self.card, 
-            text="학업 데이터 백업 및 복구", 
-            font=ctk.CTkFont(size=16, weight="bold")
-        )
-        self.db_label.pack(anchor="w", padx=30, pady=(10, 5))
+        self.add_heading(card, "데이터 초기화")
+        reset_actions = self.action_row(card)
+        self.reset_all_btn = self.add_button(reset_actions, "전체 초기화", self.reset_all_data)
+        self.reset_tasks_btn = self.add_button(reset_actions, "일정 초기화", self.reset_tasks_data)
+        self.reset_timetable_btn = self.add_button(reset_actions, "시간표 초기화", self.reset_timetable_data)
 
-        self.lbl_desc = ctk.CTkLabel(
-            self.card,
-            text="일정 및 시간표를 단일 파일로 백업하여 보관하거나 다른 기기에서 불러올 수 있습니다.",
-            font=ctk.CTkFont(size=12),
-            text_color="gray"
-        )
-        self.lbl_desc.pack(anchor="w", padx=30, pady=(0, 15))
-        
-        # 버튼 영역
-        self.btn_container = ctk.CTkFrame(self.card, fg_color="transparent")
-        self.btn_container.pack(fill="x", padx=30, pady=5)
+        self.refresh_status()
+        self.apply_theme()
 
-        self.backup_btn = ctk.CTkButton(
-            self.btn_container,
-            text="📤 백업파일 내보내기 (JSON)",
-            fg_color="#1c7ed6",
-            hover_color="#1864ab",
-            font=ctk.CTkFont(size=13, weight="bold"),
-            command=self.backup_data
-        )
-        self.backup_btn.pack(side="left", padx=(0, 15))
-        
-        self.restore_btn = ctk.CTkButton(
-            self.btn_container,
-            text="📥 백업파일 가져오기 (JSON)",
-            fg_color="#2b8a3e",
-            hover_color="#237032",
-            font=ctk.CTkFont(size=13, weight="bold"),
-            command=self.restore_data
-        )
-        self.restore_btn.pack(side="left")
+    @staticmethod
+    def add_heading(parent, text):
+        heading = ctk.CTkLabel(parent, text=text, font=ctk.CTkFont(size=16, weight="bold"))
+        heading.pack(anchor="w", padx=16, pady=(14, 6))
+        return heading
 
-        # 구분선 2
-        self.separator2 = ctk.CTkFrame(self.card, height=2, fg_color=("gray85", "gray25"))
-        self.separator2.pack(fill="x", padx=30, pady=15)
+    @staticmethod
+    def action_row(parent):
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", padx=16, pady=(0, 14))
+        return row
 
-        # 3. 데이터 초기화
-        self.reset_label = ctk.CTkLabel(
-            self.card, 
-            text="학업 데이터 범위별 초기화", 
-            font=ctk.CTkFont(size=16, weight="bold")
-        )
-        self.reset_label.pack(anchor="w", padx=30, pady=(10, 5))
+    @staticmethod
+    def add_button(parent, text, command):
+        button = ctk.CTkButton(parent, text=text, width=118, command=command)
+        button.pack(side="left", padx=(0, 8))
+        return button
 
-        self.lbl_reset_desc = ctk.CTkLabel(
-            self.card,
-            text="지정된 범위의 데이터를 선택하여 초기 기본 설정 상태로 복구할 수 있습니다.",
-            font=ctk.CTkFont(size=12),
-            text_color="gray"
-        )
-        self.lbl_reset_desc.pack(anchor="w", padx=30, pady=(0, 15))
-        
-        # 버튼 영역 2
-        self.reset_btn_container = ctk.CTkFrame(self.card, fg_color="transparent")
-        self.reset_btn_container.pack(fill="x", padx=30, pady=5)
+    def refresh_status(self):
+        issues = self.data_manager.issues
+        if issues:
+            if self.data_manager.recovery_blocked:
+                guidance = "파일 권한을 확인한 뒤 앱을 다시 실행해 주세요."
+            elif self.data_manager.settings_editable:
+                guidance = "JSON 백업에서 복구하거나 일정을 초기화할 수 있습니다."
+            else:
+                guidance = "JSON 백업에서 복구하거나 전체 데이터를 초기화할 수 있습니다."
+            self.status.configure(text="\n\n".join((*issues, guidance)))
+            self.status.pack(fill="x", padx=16, pady=(10, 6), before=self.theme_heading)
+        else:
+            self.status.pack_forget()
 
-        self.reset_all_btn = ctk.CTkButton(
-            self.reset_btn_container,
-            text="⚠️ 전체 초기화",
-            fg_color="#e63946",
-            hover_color="#c92a2a",
-            font=ctk.CTkFont(size=13, weight="bold"),
-            command=self.reset_all_data
-        )
-        self.reset_all_btn.pack(side="left", padx=(0, 15))
-        
-        self.reset_tasks_btn = ctk.CTkButton(
-            self.reset_btn_container,
-            text="📅 일정만 초기화",
-            fg_color="#f76707",
-            hover_color="#d9480f",
-            font=ctk.CTkFont(size=13, weight="bold"),
-            command=self.reset_tasks_data
-        )
-        self.reset_tasks_btn.pack(side="left", padx=(0, 15))
+        can_recover = not self.data_manager.recovery_blocked
+        for button in (self.restore_btn, self.reset_all_btn, self.reset_tasks_btn):
+            button.configure(state="normal" if can_recover else "disabled")
+        self.backup_btn.configure(state="disabled" if issues else "normal")
+        settings_state = "normal" if self.data_manager.settings_editable else "disabled"
+        self.theme_option.configure(state=settings_state)
+        self.reset_timetable_btn.configure(state=settings_state)
 
-        self.reset_timetable_btn = ctk.CTkButton(
-            self.reset_btn_container,
-            text="⏰ 시간표만 초기화",
-            fg_color="#fab005",
-            hover_color="#e67700",
-            text_color="black",
-            font=ctk.CTkFont(size=13, weight="bold"),
-            command=self.reset_timetable_data
-        )
-        self.reset_timetable_btn.pack(side="left")
+    def apply_theme(self):
+        theme = self.data_manager.settings["theme"]
+        self.theme_option.set(theme.capitalize())
+        ctk.set_appearance_mode(theme)
 
     def change_theme(self, choice):
-        theme_val = choice.lower()
-        ctk.set_appearance_mode(theme_val)
-        self.data_manager.settings["theme"] = theme_val
-        self.data_manager.save_settings()
+        try:
+            self.data_manager.set_theme(choice.lower())
+        except DataError as error:
+            messagebox.showerror("테마 저장 오류", str(error), parent=self.winfo_toplevel())
+        self.apply_theme()
 
     def backup_data(self):
-        """현재 일정과 설정을 단일 JSON 딕셔너리로 병합하여 파일로 추출합니다."""
+        parent = self.winfo_toplevel()
+        path = filedialog.asksaveasfilename(
+            parent=parent, defaultextension=".json", filetypes=[("JSON", "*.json")],
+            initialfile="student_planner_backup.json",
+        )
+        if not path:
+            return
         try:
-            combined_data = {
-                "tasks": self.data_manager.tasks,
-                "settings": self.data_manager.settings
-            }
-            
-            file_path = filedialog.asksaveasfilename(
-                parent=self.winfo_toplevel(),
-                defaultextension=".json",
-                filetypes=[("JSON files", "*.json")],
-                initialfile="student_planner_backup.json"
-            )
-            
-            if file_path:
-                with open(file_path, "w", encoding="utf-8") as f:
-                    json.dump(combined_data, f, ensure_ascii=False, indent=2)
-                messagebox.showinfo("백업 완료", "학업 데이터 백업이 성공적으로 저장되었습니다!")
-        except Exception as e:
-            messagebox.showerror("백업 오류", f"백업 진행 중 에러가 발생했습니다:\n{e}")
+            self.data_manager.export_backup(path)
+        except DataError as error:
+            messagebox.showerror("백업 오류", str(error), parent=parent)
+            return
+        messagebox.showinfo("백업 완료", "백업 파일을 저장했습니다.", parent=parent)
 
     def restore_data(self):
-        """사용자가 선택한 백업 파일을 파싱하고 검증한 후 복구합니다."""
+        parent = self.winfo_toplevel()
+        path = filedialog.askopenfilename(parent=parent, filetypes=[("JSON", "*.json")])
+        if not path:
+            return
         try:
-            file_path = filedialog.askopenfilename(
-                parent=self.winfo_toplevel(),
-                filetypes=[("JSON files", "*.json")]
-            )
-            
-            if file_path:
-                with open(file_path, "r", encoding="utf-8") as f:
-                    imported = json.load(f)
-                
-                # 데이터 유효성 검사 (생기부용 무결성 검증 알고리즘 어필)
-                if not isinstance(imported, dict) or "tasks" not in imported or "settings" not in imported:
-                    raise KeyError("올바르지 않은 백업 파일 형식이거나 손상된 파일입니다.")
+            tasks, settings = self.data_manager.read_backup(path)
+        except DataError as error:
+            messagebox.showerror("복구 오류", str(error), parent=parent)
+            return
+        if not messagebox.askyesno(
+            "백업 복구",
+            f"현재 일정과 설정을 백업 내용(일정 {len(tasks)}개)으로 교체할까요?",
+            parent=parent,
+        ):
+            return
+        self.apply_data_change(
+            lambda: self.data_manager.restore_backup(tasks, settings),
+            "복구", "백업에서 일정과 설정을 복구했습니다.", "일정",
+        )
 
-                # 데이터 복사 및 반영
-                self.data_manager.tasks = imported["tasks"]
-                self.data_manager.settings = imported["settings"]
-                
-                self.data_manager.save_tasks()
-                self.data_manager.save_settings()
-
-                # 테마 즉시 업데이트 반영
-                current_theme = self.data_manager.settings.get("theme", "system")
-                self.theme_option.set(current_theme.capitalize())
-                ctk.set_appearance_mode(current_theme)
-
-                messagebox.showinfo("복구 완료", "학업 데이터 복구가 완료되었습니다!\n달력 화면으로 이동합니다.")
-                
-                # 달력 탭 화면으로 새로고침 전환
-                if hasattr(self.controller, "select_frame"):
-                    from views.calendar_view import CalendarView
-                    self.controller.select_frame("일정", CalendarView)
-        except Exception as e:
-            messagebox.showerror("복구 오류", f"데이터 복구에 실패했습니다. 파일 무결성을 점검해 주세요.\n에러 내용: {e}")
+    def confirm_reset(self, prompt, action, target):
+        if messagebox.askyesno("데이터 초기화", prompt, parent=self.winfo_toplevel()):
+            self.apply_data_change(action, "초기화", "선택한 데이터를 초기화했습니다.", target)
 
     def reset_all_data(self):
-        """일정 및 설정을 모두 기본 공장 출고값으로 전체 초기화합니다."""
-        confirm = messagebox.askyesno(
-            "전체 초기화 경고", 
-            "정말로 플래너의 전체 데이터(일정 및 시간표)를 초기화하시겠습니까?\n이 작업은 복구할 수 없습니다.",
-            parent=self.winfo_toplevel()
+        self.confirm_reset(
+            "모든 일정과 설정을 초기화할까요? 삭제된 데이터는 백업에서 복구할 수 있습니다.",
+            self.data_manager.reset_all, "일정",
         )
-        if confirm:
-            self.data_manager.tasks = []
-            self.data_manager.settings = self.data_manager.get_default_settings()
-            
-            self.data_manager.save_tasks()
-            self.data_manager.save_settings()
-
-            # UI 테마 동기화 및 메인 화면 이동
-            current_theme = self.data_manager.settings.get("theme", "system")
-            self.theme_option.set(current_theme.capitalize())
-            ctk.set_appearance_mode(current_theme)
-
-            messagebox.showinfo("초기화 완료", "전체 데이터가 성공적으로 초기화되었습니다.")
-            
-            if hasattr(self.controller, "select_frame"):
-                from views.calendar_view import CalendarView
-                self.controller.select_frame("일정", CalendarView)
 
     def reset_tasks_data(self):
-        """시간표 등은 그대로 두고 일정/수행평가 데이터만 초기화합니다."""
-        confirm = messagebox.askyesno(
-            "일정 초기화 경고", 
-            "정말로 모든 일정 및 수행평가 데이터를 초기화하시겠습니까?\n시간표 데이터는 보존됩니다.",
-            parent=self.winfo_toplevel()
-        )
-        if confirm:
-            self.data_manager.tasks = []
-            self.data_manager.save_tasks()
-            
-            messagebox.showinfo("초기화 완료", "모든 일정 데이터가 성공적으로 초기화되었습니다.")
-            
-            if hasattr(self.controller, "select_frame"):
-                from views.calendar_view import CalendarView
-                self.controller.select_frame("일정", CalendarView)
+        self.confirm_reset("모든 일정을 삭제할까요?", self.data_manager.reset_tasks, "일정")
 
     def reset_timetable_data(self):
-        """일정은 그대로 두고 시간표 데이터 및 배정된 과목 칼라 맵을 초기화합니다."""
-        confirm = messagebox.askyesno(
-            "시간표 초기화 경고", 
-            "정말로 시간표(과목 및 교사 정보) 데이터를 초기화하시겠습니까?\n일정 데이터는 보존됩니다.",
-            parent=self.winfo_toplevel()
+        self.confirm_reset(
+            "시간표와 과목 색상을 초기화할까요?",
+            self.data_manager.reset_timetable, "시간표",
         )
-        if confirm:
-            default_sets = self.data_manager.get_default_settings()
-            self.data_manager.settings["timetable"] = default_sets.get("timetable", {})
-            self.data_manager.settings["subject_colors"] = default_sets.get("subject_colors", {})
-            
-            self.data_manager.save_settings()
-            
-            messagebox.showinfo("초기화 완료", "시간표 데이터가 성공적으로 초기화되었습니다.")
-            
-            if hasattr(self.controller, "select_frame"):
-                from views.timetable_view import TimetableView
-                self.controller.select_frame("시간표", TimetableView)
+
+    def apply_data_change(self, action, label, success, target):
+        parent = self.winfo_toplevel()
+        try:
+            action()
+        except DataError as error:
+            self.refresh_status()
+            messagebox.showerror(f"{label} 오류", str(error), parent=parent)
+            return
+        self.refresh_status()
+        self.apply_theme()
+        messagebox.showinfo(f"{label} 완료", success, parent=parent)
+        if not self.data_manager.issues:
+            self.controller.select_frame(target)

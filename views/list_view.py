@@ -1,5 +1,12 @@
+from datetime import date
+from tkinter import messagebox
+
 import customtkinter as ctk
-from datetime import datetime, date
+
+from planner_data import DataError
+from planner_dates import dday_info, deadline_key
+from views.colors import subject_text_color
+from views.task_actions import TaskClicks
 from views.task_editor import TaskEditor, TaskViewer
 
 class ListView(ctk.CTkFrame):
@@ -10,9 +17,10 @@ class ListView(ctk.CTkFrame):
 
         # 현재 렌더링 필터 조건
         self.filter_status = "전체"  # 전체, 미완료, 완료
-        self.filter_subject = "전체 과목"
+        self.filter_subject = None
+        self.all_subjects_label = "전체 과목"
         self.filter_priority_only = False
-        self.click_timer = None
+        self.clicks = TaskClicks(self, self.open_task_view_dialog, self.open_task_edit_dialog)
         
         self.setup_ui()
         self.refresh_list()
@@ -39,6 +47,7 @@ class ListView(ctk.CTkFrame):
             width=110,
             command=self.open_task_add_dialog
         )
+        self.btn_add_task.configure(state="normal" if self.data_manager.tasks_editable else "disabled")
         self.btn_add_task.pack(side="right")
 
         # 필터링 바 프레임
@@ -56,14 +65,13 @@ class ListView(ctk.CTkFrame):
         self.seg_filter.pack(side="left", padx=15, pady=10)
 
         # 2. 과목 필터 콤보박스
-        subjects = ["전체 과목"] + list(self.data_manager.settings.get("subject_colors", {}).keys())
         self.combo_subject_filter = ctk.CTkComboBox(
             self.filter_bar,
-            values=subjects,
+            values=[self.all_subjects_label],
+            state="readonly",
             width=130,
             command=self.change_subject_filter
         )
-        self.combo_subject_filter.set("전체 과목")
         self.combo_subject_filter.pack(side="left", padx=10, pady=10)
 
         # 3. 중요 일정 스위치
@@ -86,7 +94,7 @@ class ListView(ctk.CTkFrame):
         self.refresh_list()
 
     def change_subject_filter(self, val):
-        self.filter_subject = val
+        self.filter_subject = None if val == self.all_subjects_label else val
         self.refresh_list()
 
     def toggle_priority_filter(self):
@@ -96,65 +104,41 @@ class ListView(ctk.CTkFrame):
     # --- 다이얼로그 호출 ---
 
     def open_task_add_dialog(self):
+        self.clicks.cancel()
+        if not self.data_manager.tasks_editable:
+            return
         # Toplevel 윈도우 생성
         TaskEditor(self.winfo_toplevel(), self.data_manager, refresh_callback=self.refresh_list)
 
     def open_task_edit_dialog(self, task_id):
+        self.clicks.cancel()
+        if not self.data_manager.tasks_editable:
+            return
         # 특정 일정 클릭 시 편집 모달 로드
         TaskEditor(self.winfo_toplevel(), self.data_manager, task_id=task_id, refresh_callback=self.refresh_list)
 
     def open_task_view_dialog(self, task_id):
+        self.clicks.cancel()
         # 특정 일정 클릭 시 상세 조회 모달 로드
         TaskViewer(self.winfo_toplevel(), self.data_manager, task_id=task_id, refresh_callback=self.refresh_list)
 
-    def on_task_click(self, task_id):
-        if self.click_timer:
-            self.after_cancel(self.click_timer)
-            self.click_timer = None
-            self.open_task_edit_dialog(task_id)
-        else:
-            self.click_timer = self.after(250, lambda: self._execute_single_click(task_id))
-
-    def _execute_single_click(self, task_id):
-        self.click_timer = None
-        self.open_task_view_dialog(task_id)
-
-    def on_task_double_click(self, task_id):
-        if self.click_timer:
-            self.after_cancel(self.click_timer)
-            self.click_timer = None
-        self.open_task_edit_dialog(task_id)
-
-    # --- 리스트 갱신 알고리즘 ---
-
-    def calculate_dday(self, due_date_str):
-        """오늘 기준 일정의 D-day를 계산하고 경고 레벨에 맞추어 색상을 매핑합니다 (컴퓨팅 알고리즘)."""
-        try:
-            due_date = datetime.strptime(due_date_str, "%Y-%m-%d").date()
-            today = date.today()
-            delta = (due_date - today).days
-            if delta == 0:
-                return "D-Day", "#e63946"  # 강한 적색
-            elif delta > 0:
-                if delta <= 3:
-                    return f"D-{delta}", "#fd7e14"  # 경고 주황색
-                else:
-                    return f"D-{delta}", "#2b8a3e"  # 안정 초록색
-            else:
-                return f"D+{abs(delta)}", "gray"  # 기한 지남
-        except ValueError:
-            return "D-?", "gray"
-
     def refresh_list(self):
-        # 기존 카드들 삭제
+        self.clicks.cancel()
+        subjects = self.data_manager.subjects
+        self.all_subjects_label = "전체 과목"
+        while self.all_subjects_label in subjects:
+            self.all_subjects_label += " (필터)"
+        if self.filter_subject not in subjects:
+            self.filter_subject = None
+        self.combo_subject_filter.configure(values=[self.all_subjects_label, *subjects])
+        self.combo_subject_filter.set(self.filter_subject or self.all_subjects_label)
+        self.btn_add_task.configure(state="normal" if self.data_manager.tasks_editable else "disabled")
+
         for widget in self.list_container.winfo_children():
             widget.destroy()
 
-        # 데이터 매니저로부터 최신 일정 로드 및 마감일/마감시간 기준 2차 정렬 (알고리즘 고도화)
-        sorted_tasks = sorted(
-            self.data_manager.tasks, 
-            key=lambda t: (t.get("due_date", "9999-12-31"), t.get("due_time", "23:59"))
-        )
+        sorted_tasks = sorted(self.data_manager.tasks, key=deadline_key)
+        today = date.today()
 
         count = 0
         for task in sorted_tasks:
@@ -167,7 +151,7 @@ class ListView(ctk.CTkFrame):
 
             # 2. 과목 필터 적용
             subject_name = task.get("subject", "")
-            if self.filter_subject != "전체 과목" and subject_name != self.filter_subject:
+            if self.filter_subject is not None and subject_name != self.filter_subject:
                 continue
 
             # 3. 중요도 필터 적용
@@ -176,7 +160,7 @@ class ListView(ctk.CTkFrame):
                 continue
 
             count += 1
-            self.render_task_card(task)
+            self.render_task_card(task, today)
 
         # 리스트가 비어있을 때 플레이스홀더 출력
         if count == 0:
@@ -188,7 +172,7 @@ class ListView(ctk.CTkFrame):
             )
             self.no_task_lbl.pack(pady=50)
 
-    def render_task_card(self, task):
+    def render_task_card(self, task, today):
         # 개별 카드의 외부 테두리/바탕 프레임
         # 중요 일정일 경우 테두리에 골드 하이라이트 효과 적용
         border_color = ("#ffc01a", "#d4a317") if task.get("priority", False) else None
@@ -210,7 +194,8 @@ class ListView(ctk.CTkFrame):
             text="",
             variable=chk_var,
             width=24,
-            command=lambda t_id=task.get("id"), cv=chk_var: self.toggle_task_complete(t_id, cv.get())
+            state="normal" if self.data_manager.tasks_editable else "disabled",
+            command=lambda t_id=task["id"], cv=chk_var: self.toggle_task_complete(t_id, cv),
         )
         chk.pack(side="left", padx=(15, 10))
 
@@ -233,12 +218,12 @@ class ListView(ctk.CTkFrame):
             badge, 
             text=task.get("subject", ""), 
             font=ctk.CTkFont(size=11, weight="bold"),
-            text_color="white"
+            text_color=subject_text_color(bg_col)
         )
         badge_lbl.pack(expand=True)
 
         # 3. 마감 D-day 정보 및 라벨
-        dday_text, dday_color = self.calculate_dday(task.get("due_date", ""))
+        dday_text, dday_color = dday_info(task["due_date"], today)
         dday_lbl = ctk.CTkLabel(
             card,
             text=dday_text,
@@ -263,7 +248,6 @@ class ListView(ctk.CTkFrame):
             text_color=text_color,
             anchor="w"
         )
-        title_lbl.pack(side="left", fill="x", expand=True, padx=10)
 
         # 마감 시각 표기
         time_lbl = ctk.CTkLabel(
@@ -272,7 +256,6 @@ class ListView(ctk.CTkFrame):
             font=ctk.CTkFont(size=12),
             text_color="gray50"
         )
-        time_lbl.pack(side="left", padx=15)
 
         # 5. 선택적 진행률 바 (Sub-checklist가 있는 경우에만 렌더링)
         checklist = task.get("checklist", [])
@@ -284,7 +267,6 @@ class ListView(ctk.CTkFrame):
 
             # 진행 바 프레임
             progress_container = ctk.CTkFrame(card, fg_color="transparent")
-            progress_container.pack(side="left", padx=15)
 
             pbar = ctk.CTkProgressBar(
                 progress_container,
@@ -303,11 +285,6 @@ class ListView(ctk.CTkFrame):
             )
             p_lbl.pack()
 
-            # 하위 체크리스트 빠른 보기/토글 영역 (클릭으로 세부 완료 처리 가능)
-            # 프리미엄 기능: 카드를 클릭하여 펼치지 않고 간편하게 접힌 상태에서 토글
-            # UI 복잡성을 덜기 위해 이 창은 편집 다이얼로그에서 처리하지만 진행률은 실시간 반영됩니다.
-
-        # 연필(✎) 버튼을 가장 오른쪽에 오도록 먼저 pack
         btn_modify = ctk.CTkButton(
             card,
             text="✎",
@@ -319,12 +296,12 @@ class ListView(ctk.CTkFrame):
             border_color=("gray60", "gray40"),
             text_color=("gray10", "gray90"),
             hover_color=("gray85", "gray25"),
-            command=lambda t_id=task.get("id"): self.open_task_edit_dialog(t_id)
+            state="normal" if self.data_manager.tasks_editable else "disabled",
+            command=lambda t_id=task["id"]: self.open_task_edit_dialog(t_id)
         )
         btn_modify.pack(side="right", padx=(5, 15))
 
-        # 보기(👁️) 버튼을 그 왼쪽에 배치하도록 나중에 pack
-        btn_edit = ctk.CTkButton(
+        btn_view = ctk.CTkButton(
             card,
             text="👁️ 보기",
             width=50,
@@ -336,21 +313,23 @@ class ListView(ctk.CTkFrame):
             hover_color=("gray85", "gray25"),
             command=lambda t_id=task.get("id"): self.open_task_view_dialog(t_id)
         )
-        btn_edit.pack(side="right", padx=(5, 5))
+        btn_view.pack(side="right", padx=5)
+        if checklist:
+            progress_container.pack(side="right", padx=8)
+        time_lbl.pack(side="right", padx=8)
+        title_lbl.pack(side="left", fill="x", expand=True, padx=8)
+        self.clicks.bind((card, title_lbl, time_lbl, dday_lbl), task["id"])
 
-        # 카드 정보 영역 좌클릭(상세) / 더블클릭(편집) 단축 바인딩
-        t_id = task.get("id")
-        for widget in [card, title_lbl, time_lbl, dday_lbl]:
-            widget.bind("<Button-1>", lambda event, tid=t_id: self.on_task_click(tid))
-            widget.bind("<Double-Button-1>", lambda event, tid=t_id: self.on_task_double_click(tid))
+    def toggle_task_complete(self, task_id, variable):
+        try:
+            self.data_manager.set_task_completed(task_id, variable.get())
+        except DataError as error:
+            task = self.data_manager.get_task_by_id(task_id)
+            variable.set(task["completed"] if task else False)
+            messagebox.showerror("완료 상태 저장 오류", str(error), parent=self.winfo_toplevel())
+            return
+        self.refresh_list()
 
-    def toggle_task_complete(self, task_id, is_completed):
-        """목록에서 체크박스 클릭 시 바로 JSON에 저장하고 뷰를 갱신합니다."""
-        task = self.data_manager.get_task_by_id(task_id)
-        if task:
-            task["completed"] = is_completed
-            # 체크리스트가 있으면 일괄 완료 처리 또는 해제할 수도 있으나, 
-            # 개별 조작 유지를 위해 일단 이대로 두고 저장합니다.
-            self.data_manager.save_tasks()
-            # 딜레이를 주지 않고 즉각 갱신
-            self.refresh_list()
+    def destroy(self):
+        self.clicks.cancel()
+        super().destroy()

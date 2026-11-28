@@ -216,3 +216,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Student Planner local recovery files
+/.student-planner.lock
+/.student-planner-recovery.json
+/.student-planner-*.tmp
+/tasks.json.damaged-*
+/settings.json.damaged-*
