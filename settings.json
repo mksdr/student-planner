@@ -1,11 +1,11 @@
 {
-  "theme": "dark",
+  "theme": "system",
   "subject_colors": {
-    "국어": "#FF6B6B",
-    "수학 II": "#FF922B",
-    "영어": "#51CF66",
+    "공통국어2": "#FF6B6B",
+    "미적분Ⅰ": "#FF922B",
+    "영어Ⅱ": "#51CF66",
     "정보": "#CC5DE8",
-    "물리 I": "#339AF0"
+    "생명과학": "#339AF0"
   },
   "timetable": {
     "mon": [
