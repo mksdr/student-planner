@@ -50,6 +50,24 @@ def json_bytes(payload):
     return (json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8", errors="backslashreplace")
 
 
+class DirectorySyncError(OSError):
+    pass
+
+
+def sync_directory(path):
+    """Persist directory changes on platforms that support directory fsync."""
+    if os.name == "nt":
+        return
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    except OSError as error:
+        raise DirectorySyncError(str(error)) from error
+
+
 def atomic_write(path, contents):
     temporary = None
     try:
@@ -59,6 +77,7 @@ def atomic_write(path, contents):
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(path)
+        sync_directory(path.parent)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -167,9 +186,11 @@ class DataManager:
         for path, contents in originals.items():
             if contents is None:
                 path.unlink(missing_ok=True)
+                sync_directory(path.parent)
             elif read_original(path) != contents:
                 atomic_write(path, contents)
         self.journal_path.unlink()
+        sync_directory(self.journal_path.parent)
 
     def _check_writable(self, path, replace_damaged):
         if self._recovery_error:
@@ -197,6 +218,8 @@ class DataManager:
         try:
             self._write_changes({path: json_bytes(data) for path, data in changes.items()})
         except (OSError, ValueError) as error:
+            if isinstance(error, DirectorySyncError):
+                self._recovery_error = "저장 결과를 확인할 수 없습니다. 앱을 다시 실행해 주세요."
             raise DataError(f"데이터를 저장할 수 없습니다. 파일 권한과 저장 공간을 확인해 주세요.\n{error}") from error
 
         if tasks is not None:
@@ -226,6 +249,7 @@ class DataManager:
             for path, contents in changes.items():
                 atomic_write(path, contents)
             self.journal_path.unlink()
+            sync_directory(self.journal_path.parent)
         except OSError:
             try:
                 self._recover()

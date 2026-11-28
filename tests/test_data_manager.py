@@ -36,6 +36,22 @@ class DataManagerTests(unittest.TestCase):
     def write_json(self, path, value):
         path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
 
+    def test_atomic_write_syncs_directory_after_replacement(self):
+        path = self.folder / "example.json"
+        with patch("data_manager.sync_directory") as sync:
+            atomic_write(path, b"new contents")
+        sync.assert_called_once_with(self.folder)
+        self.assertEqual(path.read_bytes(), b"new contents")
+
+    def test_two_file_commit_syncs_journal_before_data_and_after_removal(self):
+        manager = self.open_manager()
+        states = []
+        def record(path):
+            states.append((manager.journal_path.exists(), self.tasks_path.read_bytes(), self.settings_path.read_bytes()))
+        with patch("data_manager.sync_directory", side_effect=record):
+            manager.reset_all()
+        self.assertEqual([state[0] for state in states], [True, True, True, False])
+
     def test_default_files_are_created_in_the_app_folder(self):
         other = self.folder / "other"
         other.mkdir()
