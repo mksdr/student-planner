@@ -1,6 +1,18 @@
+from datetime import date
+from tkinter import messagebox
+
 import customtkinter as ctk
-import calendar
-from datetime import datetime, date
+
+from planner_data import DEFAULT_COLORS, DataError
+from planner_dates import month_cells, parse_date, parse_time, shift_month
+from views.colors import subject_text_color
+
+def fit_task_dialog(dialog, parent, width, preferred_height):
+    parent_height = int(parent._reverse_window_scaling(parent.winfo_height()))
+    screen_height = int(dialog._reverse_window_scaling(dialog.winfo_screenheight()))
+    height = min(preferred_height, parent_height, screen_height - 80)
+    dialog.geometry(f"{width}x{height}")
+
 
 class DatePickerDialog(ctk.CTkToplevel):
     def __init__(self, parent, initial_date_str, callback):
@@ -10,12 +22,13 @@ class DatePickerDialog(ctk.CTkToplevel):
         self.geometry("350x400")
         
         self.transient(parent)
+        self.previous_grab = self.grab_current()
         self.grab_set()
-        self.resizable(False, False)
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
 
         # 초기 날짜 설정 파싱
         try:
-            init_d = datetime.strptime(initial_date_str, "%Y-%m-%d").date()
+            init_d = parse_date(initial_date_str)
         except ValueError:
             init_d = date.today()
         
@@ -56,19 +69,11 @@ class DatePickerDialog(ctk.CTkToplevel):
         self.grid_frame.pack(fill="both", expand=True, padx=15, pady=(0, 15))
 
     def prev_month(self):
-        if self.month == 1:
-            self.month = 12
-            self.year -= 1
-        else:
-            self.month -= 1
+        self.year, self.month = shift_month(self.year, self.month, -1)
         self.draw_calendar()
 
     def next_month(self):
-        if self.month == 12:
-            self.month = 1
-            self.year += 1
-        else:
-            self.month += 1
+        self.year, self.month = shift_month(self.year, self.month, 1)
         self.draw_calendar()
 
     def draw_calendar(self):
@@ -94,73 +99,63 @@ class DatePickerDialog(ctk.CTkToplevel):
             )
             lbl.grid(row=0, column=col, sticky="nsew", pady=2)
 
-        # 2. 날짜 격자 렌더링
-        first_weekday, num_days = calendar.monthrange(self.year, self.month)
-        start_col = (first_weekday + 1) % 7
-
-        row = 1
-        col = start_col
-
-        for day in range(1, num_days + 1):
-            date_str = f"{self.year}-{self.month:02d}-{day:02d}"
-            
-            # 주말 및 평일 색상 텍스트 지정
-            lbl_color = "black" if col not in [0, 6] else ("#e63946" if col == 0 else "#1c7ed6")
-            if ctk.get_appearance_mode() == "Dark":
-                lbl_color = "white" if col not in [0, 6] else ("#ff6b6b" if col == 0 else "#4dadf7")
-
-            btn = ctk.CTkButton(
-                self.grid_frame, 
-                text=str(day),
-                fg_color=("white", "gray22"),
-                text_color=lbl_color,
-                hover_color=("gray85", "gray30"),
-                corner_radius=4,
-                font=ctk.CTkFont(family="Inter", size=11, weight="bold"),
-                command=lambda d_str=date_str: self.select_date(d_str)
-            )
-            btn.grid(row=row, column=col, sticky="nsew", padx=1, pady=1)
-
-            col += 1
-            if col > 6:
-                col = 0
-                row += 1
+        for row, column, day in month_cells(self.year, self.month):
+            color = ("gray10", "gray90")
+            if column == 0:
+                color = ("#e63946", "#ff6b6b")
+            elif column == 6:
+                color = ("#1c7ed6", "#4dadf7")
+            ctk.CTkButton(
+                self.grid_frame, text=str(day.day), width=1,
+                fg_color=("white", "gray22"), text_color=color,
+                hover_color=("gray85", "gray30"), corner_radius=4,
+                font=ctk.CTkFont(size=11, weight="bold"),
+                command=lambda selected=day: self.select_date(selected.isoformat()),
+            ).grid(row=row, column=column, sticky="nsew", padx=1, pady=1)
 
     def select_date(self, selected_date_str):
         self.callback(selected_date_str)
         self.destroy()
 
+    def destroy(self):
+        previous_grab = self.previous_grab
+        super().destroy()
+        if previous_grab is not None and previous_grab.winfo_viewable():
+            previous_grab.grab_set()
+
 
 class TaskEditor(ctk.CTkToplevel):
-    def __init__(self, parent, data_manager, task_id=None, refresh_callback=None):
+    def __init__(self, parent, data_manager, task_id=None, refresh_callback=None, initial_date=None):
         super().__init__(parent)
         self.parent = parent
         self.data_manager = data_manager
         self.task_id = task_id
         self.refresh_callback = refresh_callback
+        self.initial_date = initial_date or date.today().isoformat()
 
         # 1. 모달 팝업 창 정보 설정
         self.title("수행평가/과제 추가 및 편집" if not task_id else "수행평가/과제 상세 및 편집")
-        self.geometry("550x700")
-        
+        fit_task_dialog(self, parent, 550, 700)
+        self.minsize(460, 360)
         self.transient(parent)
         self.grab_set()
-        self.resizable(False, False)
 
         # 기존 일정 데이터 로드
         self.task_data = None
-        if task_id:
-            self.task_data = self.data_manager.get_task_by_id(task_id)
-
-        # 하위 체크리스트 상태
         self.checklist_items = []
-
+        if task_id is not None:
+            self.task_data = self.data_manager.get_task_by_id(task_id)
+            if self.task_data is None:
+                self.destroy()
+                messagebox.showerror("일정 편집 오류", "일정을 찾을 수 없습니다.", parent=parent)
+                return
         self.setup_ui()
         if self.task_data:
             self.load_task_data()
         self.bind("<Escape>", lambda event: self.destroy())
 
     def setup_ui(self):
+        self.setup_footer()
         # 메인 스크롤 패널
         self.scroll_frame = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.scroll_frame.pack(fill="both", expand=True, padx=20, pady=20)
@@ -173,9 +168,7 @@ class TaskEditor(ctk.CTkToplevel):
         )
         self.lbl_subject.pack(anchor="w", pady=(5, 5))
         
-        subjects = list(self.data_manager.settings.get("subject_colors", {}).keys())
-        if not subjects:
-            subjects = ["국어", "수학 II", "영어", "정보", "물리 I"]
+        subjects = self.data_manager.subjects or list(DEFAULT_COLORS)
         self.combo_subject = ctk.CTkComboBox(self.scroll_frame, values=subjects)
         self.combo_subject.pack(fill="x", pady=(0, 15))
 
@@ -211,7 +204,7 @@ class TaskEditor(ctk.CTkToplevel):
         
         self.ent_date = ctk.CTkEntry(self.date_select_frame, placeholder_text="YYYY-MM-DD")
         self.ent_date.pack(side="left", fill="x", expand=True, padx=(0, 5))
-        self.ent_date.insert(0, datetime.now().strftime("%Y-%m-%d"))  # 오늘 자동기입
+        self.ent_date.insert(0, self.initial_date)
         
         self.btn_pick_date = ctk.CTkButton(
             self.date_select_frame, 
@@ -243,9 +236,7 @@ class TaskEditor(ctk.CTkToplevel):
         self.lbl_colon = ctk.CTkLabel(self.time_select_frame, text=":", font=ctk.CTkFont(size=14, weight="bold"))
         self.lbl_colon.pack(side="left", padx=2)
         
-        minutes = [f"{i:02d}" for i in range(0, 60, 5)]
-        if "59" not in minutes:
-            minutes.append("59")
+        minutes = [f"{i:02d}" for i in range(60)]
         self.combo_minute = ctk.CTkComboBox(self.time_select_frame, values=minutes, width=65)
         self.combo_minute.pack(side="left", padx=(5, 0))
         self.combo_minute.set("59") # 기본값
@@ -299,9 +290,16 @@ class TaskEditor(ctk.CTkToplevel):
         self.checklist_area = ctk.CTkFrame(self.scroll_frame, fg_color="transparent")
         self.checklist_area.pack(fill="x", pady=(0, 20))
 
-        # ⑦ 저장, 삭제 및 하단 동작 버튼
-        self.btn_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.btn_frame.pack(fill="x", side="bottom", padx=20, pady=20)
+    def setup_footer(self):
+        footer = ctk.CTkFrame(self, fg_color="transparent")
+        footer.pack(fill="x", side="bottom", padx=20, pady=(0, 12))
+        self.feedback = ctk.StringVar(value="")
+        ctk.CTkLabel(
+            footer, textvariable=self.feedback, text_color=("#a61e25", "#ff8787"),
+            anchor="w", justify="left", wraplength=410,
+        ).pack(fill="x")
+        self.btn_frame = ctk.CTkFrame(footer, fg_color="transparent")
+        self.btn_frame.pack(fill="x")
 
         self.btn_save = ctk.CTkButton(
             self.btn_frame, 
@@ -353,19 +351,14 @@ class TaskEditor(ctk.CTkToplevel):
         self.ent_date.delete(0, "end")
         self.ent_date.insert(0, t.get("due_date", ""))
         
-        due_time = t.get("due_time", "23:59")
-        try:
-            h, m = due_time.split(":")
-            self.combo_hour.set(h)
-            self.combo_minute.set(m)
-        except ValueError:
-            self.combo_hour.set("23")
-            self.combo_minute.set("59")
+        hour, minute = t["due_time"].split(":")
+        self.combo_hour.set(hour)
+        self.combo_minute.set(minute)
         
         self.var_priority.set(t.get("priority", False))
         self.txt_desc.insert("1.0", t.get("description", ""))
 
-        self.checklist_items = list(t.get("checklist", []))
+        self.checklist_items = t["checklist"]
         self.render_checklist()
 
     def add_checklist_item(self):
@@ -373,29 +366,14 @@ class TaskEditor(ctk.CTkToplevel):
         if text:
             self.checklist_items.append({"item": text, "done": False})
             self.ent_chk_item.delete(0, "end")
-            if self.task_id and self.task_data:
-                self.task_data["checklist"] = self.checklist_items
-                self.data_manager.save_tasks()
-                if self.refresh_callback:
-                    self.refresh_callback()
             self.render_checklist()
 
     def remove_checklist_item(self, idx):
         self.checklist_items.pop(idx)
-        if self.task_id and self.task_data:
-            self.task_data["checklist"] = self.checklist_items
-            self.data_manager.save_tasks()
-            if self.refresh_callback:
-                self.refresh_callback()
         self.render_checklist()
 
     def toggle_checklist_item(self, idx, is_done):
         self.checklist_items[idx]["done"] = is_done
-        if self.task_id and self.task_data:
-            self.task_data["checklist"] = self.checklist_items
-            self.data_manager.save_tasks()
-            if self.refresh_callback:
-                self.refresh_callback()
         self.render_checklist()
 
     def render_checklist(self):
@@ -428,75 +406,79 @@ class TaskEditor(ctk.CTkToplevel):
             )
             btn_del.pack(side="right", padx=8)
 
+    def show_validation_error(self, widget, message):
+        self.feedback.set(message)
+        widget.configure(border_color="#e03131")
+        self.scroll_frame._parent_canvas.yview_moveto(0)
+        widget.focus_set()
+
     def save_task(self):
+        self.feedback.set("")
+        theme = ctk.ThemeManager.theme
+        for widget in (self.combo_subject, self.ent_title, self.ent_date, self.combo_hour, self.combo_minute):
+            widget_style = "CTkComboBox" if isinstance(widget, ctk.CTkComboBox) else "CTkEntry"
+            widget.configure(border_color=theme[widget_style]["border_color"])
+
         subject = self.combo_subject.get().strip()
         title = self.ent_title.get().strip()
-        due_date = self.ent_date.get().strip()
-        due_time = f"{self.combo_hour.get().strip()}:{self.combo_minute.get().strip()}"
-        priority = self.var_priority.get()
-        description = self.txt_desc.get("1.0", "end-1c").strip()
-
-        # 데이터 입력 무결성 검증
-        if not subject or not title:
-            self.combo_subject.configure(border_color="red" if not subject else ("gray65", "gray35"))
-            self.ent_title.configure(border_color="red" if not title else ("gray65", "gray35"))
+        if not subject:
+            self.show_validation_error(self.combo_subject, "과목을 선택하거나 입력해 주세요.")
             return
-
-        # 날짜 포맷 검증
+        if not title:
+            self.show_validation_error(self.ent_title, "일정 제목을 입력해 주세요.")
+            return
         try:
-            datetime.strptime(due_date, "%Y-%m-%d")
-            self.ent_date.configure(border_color=("gray65", "gray35"))
+            due_date = parse_date(self.ent_date.get().strip()).isoformat()
         except ValueError:
-            self.ent_date.configure(border_color="red")
+            self.show_validation_error(self.ent_date, "마감 날짜를 YYYY-MM-DD 형식으로 입력해 주세요.")
             return
 
-        # 시간 포맷 검증
+        hour = self.combo_hour.get().strip()
+        minute = self.combo_minute.get().strip()
         try:
-            datetime.strptime(due_time, "%H:%M")
+            parse_time(f"{hour}:00")
         except ValueError:
+            self.show_validation_error(self.combo_hour, "마감 시를 0~23 사이의 숫자로 입력해 주세요.")
+            return
+        try:
+            due_time = parse_time(f"{hour}:{minute}").isoformat(timespec="minutes")
+        except ValueError:
+            self.show_validation_error(self.combo_minute, "마감 분을 0~59 사이의 숫자로 입력해 주세요.")
             return
 
-        if not self.task_id:
-            # 추가 모드
-            task_id = f"task_{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
-            new_task = {
-                "id": task_id,
-                "subject": subject,
-                "title": title,
-                "due_date": due_date,
-                "due_time": due_time,
-                "priority": priority,
-                "completed": False,
-                "description": description,
-                "checklist": self.checklist_items
-            }
-            self.data_manager.add_task(new_task)
-        else:
-            # 편집 모드
-            updated_task = {
-                "id": self.task_id,
-                "subject": subject,
-                "title": title,
-                "due_date": due_date,
-                "due_time": due_time,
-                "priority": priority,
-                "completed": self.task_data.get("completed", False),
-                "description": description,
-                "checklist": self.checklist_items
-            }
-            self.data_manager.update_task(self.task_id, updated_task)
-
-        if self.refresh_callback:
-            self.refresh_callback()
-        
-        self.destroy()
+        changes = {
+            "subject": subject,
+            "title": title,
+            "due_date": due_date,
+            "due_time": due_time,
+            "priority": self.var_priority.get(),
+            "description": self.txt_desc.get("1.0", "end-1c").strip(),
+            "checklist": self.checklist_items,
+        }
+        try:
+            if self.task_id is None:
+                self.data_manager.add_task(changes)
+            else:
+                self.data_manager.update_task(self.task_id, changes)
+        except DataError as error:
+            messagebox.showerror("일정 저장 오류", str(error), parent=self)
+            return
+        self.finish()
 
     def delete_task(self):
-        if self.task_id:
+        if not messagebox.askyesno("일정 삭제", "이 일정을 삭제하시겠습니까?", parent=self):
+            return
+        try:
             self.data_manager.delete_task(self.task_id)
-            if self.refresh_callback:
-                self.refresh_callback()
-            self.destroy()
+        except DataError as error:
+            messagebox.showerror("일정 삭제 오류", str(error), parent=self)
+            return
+        self.finish()
+
+    def finish(self):
+        self.destroy()
+        if self.refresh_callback:
+            self.refresh_callback()
 
 
 class TaskViewer(ctk.CTkToplevel):
@@ -508,21 +490,23 @@ class TaskViewer(ctk.CTkToplevel):
         self.refresh_callback = refresh_callback
 
         self.title("수행평가/과제 상세 조회")
-        self.geometry("520x650")
-        
+        fit_task_dialog(self, parent, 520, 650)
+        self.minsize(420, 330)
         self.transient(parent)
         self.grab_set()
-        self.resizable(False, False)
 
         self.task_data = self.data_manager.get_task_by_id(task_id)
-        self.checklist_items = list(self.task_data.get("checklist", [])) if self.task_data else []
-
+        if self.task_data is None:
+            self.destroy()
+            messagebox.showerror("일정 보기 오류", "일정을 찾을 수 없습니다.", parent=parent)
+            return
+        self.checklist_items = self.task_data["checklist"]
         self.setup_ui()
-        if self.task_data:
-            self.load_task_data()
+        self.load_task_data()
         self.bind("<Escape>", lambda event: self.destroy())
 
     def setup_ui(self):
+        self.setup_footer()
         # 메인 스크롤 영역
         self.scroll_frame = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.scroll_frame.pack(fill="both", expand=True, padx=20, pady=20)
@@ -592,9 +576,9 @@ class TaskViewer(ctk.CTkToplevel):
         self.checklist_area = ctk.CTkFrame(self.scroll_frame, fg_color="transparent")
         self.checklist_area.pack(fill="x", pady=(0, 20))
 
-        # ⑦ 하단 닫기 단일 동작
+    def setup_footer(self):
         self.btn_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.btn_frame.pack(fill="x", side="bottom", padx=20, pady=20)
+        self.btn_frame.pack(side="bottom", fill="x", padx=20, pady=(0, 12))
 
         self.btn_close = ctk.CTkButton(
             self.btn_frame, 
@@ -604,16 +588,25 @@ class TaskViewer(ctk.CTkToplevel):
             height=36,
             command=self.destroy
         )
-        self.btn_close.pack(fill="x")
+        self.btn_close.pack(side="right")
+        self.btn_edit = ctk.CTkButton(
+            self.btn_frame, text="편집", height=36, command=self.open_editor,
+            state="normal" if self.data_manager.tasks_editable else "disabled",
+        )
+        self.btn_edit.pack(side="right", padx=(0, 8))
+
+    def open_editor(self):
+        self.destroy()
+        TaskEditor(self.parent, self.data_manager, self.task_id, self.refresh_callback)
 
     def load_task_data(self):
         t = self.task_data
         
         sub_name = t.get("subject", "")
-        self.lbl_subject.configure(text=sub_name)
         sub_colors = self.data_manager.settings.get("subject_colors", {})
         bg_col = sub_colors.get(sub_name, "gray50")
         self.badge_frame.configure(fg_color=bg_col)
+        self.lbl_subject.configure(text=sub_name, text_color=subject_text_color(bg_col))
         
         self.lbl_title.configure(text=t.get("title", ""))
         
@@ -631,14 +624,17 @@ class TaskViewer(ctk.CTkToplevel):
 
         self.render_checklist()
 
-    def toggle_checklist_item(self, idx, is_done):
-        self.checklist_items[idx]["done"] = is_done
-        if self.task_data:
-            self.task_data["checklist"] = self.checklist_items
-            self.data_manager.save_tasks()
-            if self.refresh_callback:
-                self.refresh_callback()
+    def toggle_checklist_item(self, idx, variable):
+        try:
+            self.data_manager.set_checklist_done(self.task_id, idx, variable.get())
+        except DataError as error:
+            variable.set(self.checklist_items[idx]["done"])
+            messagebox.showerror("체크리스트 저장 오류", str(error), parent=self)
+            return
+        self.checklist_items[idx]["done"] = variable.get()
         self.render_checklist()
+        if self.refresh_callback:
+            self.refresh_callback()
 
     def render_checklist(self):
         for widget in self.checklist_area.winfo_children():
@@ -664,6 +660,7 @@ class TaskViewer(ctk.CTkToplevel):
                 text=item['item'], 
                 variable=chk_var,
                 font=ctk.CTkFont(size=12, overstrike=item.get("done", False)),
-                command=lambda index=i, cv=chk_var: self.toggle_checklist_item(index, cv.get())
+                state="normal" if self.data_manager.tasks_editable else "disabled",
+                command=lambda index=i, cv=chk_var: self.toggle_checklist_item(index, cv)
             )
             chk.pack(side="left", padx=12, fill="x", expand=True)

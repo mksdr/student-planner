@@ -1,6 +1,9 @@
+from tkinter import messagebox
+
 import customtkinter as ctk
-import random
-from data_manager import DataManager
+
+from planner_data import DAYS, PERIODS, DataError
+from views.colors import subject_text_color
 
 class TimetableCellEditor(ctk.CTkToplevel):
     def __init__(self, parent, data_manager, day_key, period_idx, refresh_callback):
@@ -11,8 +14,7 @@ class TimetableCellEditor(ctk.CTkToplevel):
         self.refresh_callback = refresh_callback
 
         # 모달 설정
-        day_names_kr = {"mon": "월", "tue": "화", "wed": "수", "thu": "목", "fri": "금"}
-        self.title(f"{day_names_kr[day_key]}요일 {period_idx + 1}교시 편집")
+        self.title(f"{DAYS[day_key]} {period_idx + 1}교시 편집")
         self.geometry("380x300")
         
         self.transient(parent)
@@ -20,8 +22,7 @@ class TimetableCellEditor(ctk.CTkToplevel):
         self.resizable(False, False)
 
         # 현재 저장된 값 로드
-        day_data = self.data_manager.settings.get("timetable", {}).get(day_key, [])
-        self.current_data = day_data[period_idx] if period_idx < len(day_data) else {"subject": "", "teacher": ""}
+        self.current_data = self.data_manager.settings["timetable"][day_key][period_idx]
 
         self.setup_ui()
         self.bind("<Escape>", lambda event: self.destroy())
@@ -31,10 +32,9 @@ class TimetableCellEditor(ctk.CTkToplevel):
         self.main_container.pack(fill="both", expand=True, padx=25, pady=25)
 
         # 1. 안내 헤더
-        day_names_kr = {"mon": "월", "tue": "화", "wed": "수", "thu": "목", "fri": "금"}
         self.header_lbl = ctk.CTkLabel(
             self.main_container,
-            text=f"📌 {day_names_kr[self.day_key]}요일 {self.period_idx + 1}교시 정보 입력",
+            text=f"📌 {DAYS[self.day_key]} {self.period_idx + 1}교시 정보 입력",
             font=ctk.CTkFont(size=15, weight="bold")
         )
         self.header_lbl.pack(anchor="w", pady=(0, 15))
@@ -73,25 +73,11 @@ class TimetableCellEditor(ctk.CTkToplevel):
         sub = self.ent_sub.get().strip()
         teacher = self.ent_teacher.get().strip()
 
-        # 데이터 업데이트
-        timetable = self.data_manager.settings.get("timetable", {})
-        if self.day_key not in timetable:
-            timetable[self.day_key] = [{"subject": "", "teacher": ""} for _ in range(7)]
-
-        timetable[self.day_key][self.period_idx] = {
-            "subject": sub,
-            "teacher": teacher
-        }
-
-        # 새로운 과목이 들어왔을 때 색상이 정의되어 있지 않으면 파스텔 계열 무작위 자동 배정 (생기부 알고리즘 요소)
-        if sub:
-            sub_colors = self.data_manager.settings.get("subject_colors", {})
-            if sub not in sub_colors:
-                pastel_palette = ["#FF6B6B", "#FF922B", "#FCC419", "#51CF66", "#339AF0", "#845EF7", "#CC5DE8", "#F06595", "#20C997", "#94D82D"]
-                sub_colors[sub] = random.choice(pastel_palette)
-                self.data_manager.settings["subject_colors"] = sub_colors
-
-        self.data_manager.save_settings()
+        try:
+            self.data_manager.set_period(self.day_key, self.period_idx, sub, teacher)
+        except DataError as error:
+            messagebox.showerror("시간표 저장 오류", str(error), parent=self)
+            return
         self.refresh_callback()
         self.destroy()
 
@@ -119,7 +105,10 @@ class TimetableView(ctk.CTkFrame):
 
         self.lbl_guide = ctk.CTkLabel(
             self.header_frame, 
-            text="💡 각 교시를 클릭하면 과목명과 교사명을 편집할 수 있습니다.",
+            text=(
+                "각 교시를 클릭하여 편집"
+                if self.data_manager.settings_editable else "설정에서 시간표 데이터를 복구해 주세요."
+            ),
             font=ctk.CTkFont(size=12), text_color="gray"
         )
         self.lbl_guide.pack(side="right", padx=10, pady=10)
@@ -135,20 +124,19 @@ class TimetableView(ctk.CTkFrame):
 
         # 그리드 가중치 비율 설정 (0열은 교시 레이블용 고정, 1~5열은 요일용 균등 분배)
         self.table_container.grid_columnconfigure(0, weight=1, minsize=60)
-        for col in range(1, 6):
+        for col in range(1, len(DAYS) + 1):
             self.table_container.grid_columnconfigure(col, weight=2, uniform="equal")
 
         # 0행은 요일 헤더, 1~7행은 교시 데이터용 비율 분할
-        for row in range(8):
+        for row in range(PERIODS + 1):
             self.table_container.grid_rowconfigure(row, weight=1, uniform="equal")
 
         # 1. 요일 헤더 그리기
-        days_header = ["월요일", "화요일", "수요일", "목요일", "금요일"]
         # 빈 칸 (0열 0행)
         empty_lbl = ctk.CTkLabel(self.table_container, text="", font=ctk.CTkFont(size=12))
         empty_lbl.grid(row=0, column=0, sticky="nsew")
         
-        for col_idx, day_name in enumerate(days_header, start=1):
+        for col_idx, day_name in enumerate(DAYS.values(), start=1):
             lbl = ctk.CTkLabel(
                 self.table_container, text=day_name, 
                 font=ctk.CTkFont(family="Inter", size=14, weight="bold")
@@ -156,7 +144,7 @@ class TimetableView(ctk.CTkFrame):
             lbl.grid(row=0, column=col_idx, sticky="nsew", pady=5)
 
         # 2. 좌측 교시 번호 라벨 그리기 (1~7교시)
-        for period in range(1, 8):
+        for period in range(1, PERIODS + 1):
             lbl = ctk.CTkLabel(
                 self.table_container, text=f"{period}교시",
                 font=ctk.CTkFont(family="Inter", size=13, weight="bold"),
@@ -165,17 +153,11 @@ class TimetableView(ctk.CTkFrame):
             lbl.grid(row=period, column=0, sticky="nsew")
 
         # 3. 시간표 셀 렌더링
-        days_keys = ["mon", "tue", "wed", "thu", "fri"]
-        timetable_data = self.data_manager.settings.get("timetable", {})
-        sub_colors = self.data_manager.settings.get("subject_colors", {})
+        timetable = self.data_manager.settings["timetable"]
+        sub_colors = self.data_manager.settings["subject_colors"]
 
-        for col_idx, day_key in enumerate(days_keys, start=1):
-            day_list = timetable_data.get(day_key, [])
-            
-            for period_idx in range(7):
-                # 데이터 유효성 방어 코드
-                cell_data = day_list[period_idx] if period_idx < len(day_list) else {"subject": "", "teacher": ""}
-                
+        for col_idx, day_key in enumerate(DAYS, start=1):
+            for period_idx, cell_data in enumerate(timetable[day_key]):
                 subject = cell_data.get("subject", "")
                 teacher = cell_data.get("teacher", "")
 
@@ -194,9 +176,8 @@ class TimetableView(ctk.CTkFrame):
                 cell_frame.grid(row=period_idx + 1, column=col_idx, sticky="nsew", padx=3, pady=3)
 
                 # 셀 내부 라벨 배치
-                if subject:
-                    # 대비를 위해 폰트 색상을 흰색으로 고정 (과목 칼라가 지정된 경우)
-                    text_color = "white"
+                if subject or teacher:
+                    text_color = ("gray10", "gray90") if isinstance(cell_color, tuple) else subject_text_color(cell_color)
                     
                     lbl_sub = ctk.CTkLabel(
                         cell_frame, text=subject,
@@ -209,7 +190,7 @@ class TimetableView(ctk.CTkFrame):
                     lbl_teach = ctk.CTkLabel(
                         cell_frame, text=teacher_text,
                         font=ctk.CTkFont(size=10, weight="normal"),
-                        text_color="white"
+                        text_color=text_color
                     )
                     lbl_teach.pack(expand=True, pady=(0, 6))
                 else:
@@ -235,6 +216,8 @@ class TimetableView(ctk.CTkFrame):
         )
 
     def open_cell_editor(self, day_key, period_idx):
+        if not self.data_manager.settings_editable:
+            return
         TimetableCellEditor(
             self.winfo_toplevel(), self.data_manager, 
             day_key, period_idx, self.refresh_table
