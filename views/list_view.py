@@ -285,7 +285,7 @@ class ListView(ctk.CTkFrame):
             )
             p_lbl.pack()
 
-            btn_modify = ctk.CTkButton(
+        btn_modify = ctk.CTkButton(
             card,
             text="✎",
             width=28,
