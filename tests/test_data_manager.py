@@ -23,7 +23,8 @@ class DataManagerTests(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.folder = Path(directory.name)
+        # Match DataManager’s canonical paths when Windows supplies a short temp path.
+        self.folder = Path(directory.name).resolve()
         self.tasks_path = self.folder / "tasks.json"
         self.settings_path = self.folder / "settings.json"
 
